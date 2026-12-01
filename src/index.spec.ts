@@ -211,4 +211,59 @@ describe('collect', () => {
     await collect({ sources: ['cron'] }, fakeContext(fake));
     expect(fake.calls).toEqual(['crontab -l']);
   });
+
+  it('never runs sfltool with btm "off", warning only when BTM entries were requested', async () => {
+    const launchdOnly = system();
+    const quiet = await collect(
+      { sources: ['user-agent'], btm: 'off' },
+      fakeContext(launchdOnly),
+    );
+    expect(launchdOnly.calls).not.toContain('sfltool dumpbtm');
+    expect(quiet.warnings).toEqual([]);
+    const withBtm = system();
+    const loud = await collect({ btm: 'off' }, fakeContext(withBtm));
+    expect(withBtm.calls).not.toContain('sfltool dumpbtm');
+    expect(loud.entries.some((entry) => entry.source === 'btm')).toBe(false);
+    expect(loud.warnings).toEqual(['[btm] skipped with --no-btm']);
+  });
+
+  it('never runs sfltool with btm "cache" and warns that the disabled state is unknown', async () => {
+    const fake = system();
+    const result = await collect(
+      { sources: ['user-agent'], btm: 'cache' },
+      fakeContext(fake),
+    );
+    expect(fake.calls).not.toContain('sfltool dumpbtm');
+    expect(result.entries).toHaveLength(1);
+    expect(result.warnings).toEqual([
+      expect.stringContaining(
+        '[btm] skipped: no cached sfltool dumpbtm output',
+      ),
+    ]);
+  });
+
+  it('passes the sfltool timeout and reports a timeout even for launchd only', async () => {
+    const fake = system();
+    fake.commands = {
+      ...fake.commands,
+      'sfltool dumpbtm': fail('sfltool timed out after 10 s', 124),
+    };
+    const ctx = fakeContext(fake);
+    const timeouts: (number | undefined)[] = [];
+    const exec = ctx.exec;
+    ctx.exec = (file, args, options) => {
+      if (file === 'sfltool') {
+        timeouts.push(options?.timeoutMs);
+      }
+      return exec(file, args, options);
+    };
+    const result = await collect(
+      { sources: ['user-agent'], sfltoolTimeoutMs: 10_000 },
+      ctx,
+    );
+    expect(timeouts).toEqual([10_000]);
+    expect(result.warnings).toEqual([
+      expect.stringContaining('gave no answer within 10 s'),
+    ]);
+  });
 });

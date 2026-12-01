@@ -1,6 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { chooseMode, main, parseSources, type CliDeps } from './cli.js';
+import {
+  fakeContext,
+  fixture,
+  ok,
+  type FakeSystem,
+} from './__fixtures__/fake-context.js';
+import {
+  chooseBtm,
+  chooseMode,
+  main,
+  parseSources,
+  type CliDeps,
+} from './cli.js';
+import { collect as realCollect } from './index.js';
 import type { CollectResult } from './types.js';
 
 const RESULT: CollectResult = {
@@ -72,6 +85,8 @@ describe('main', () => {
       includeSystem: false,
       sources: undefined,
       noCache: false,
+      btm: 'cache',
+      sfltoolTimeoutMs: 10_000,
     });
   });
 
@@ -89,16 +104,20 @@ describe('main', () => {
       includeSystem: true,
       sources: ['btm'],
       noCache: false,
+      btm: 'cache',
+      sfltoolTimeoutMs: 10_000,
     });
   });
 
-  it('passes --no-cache to collect', async () => {
+  it('passes --no-cache to collect and lets it run sfltool', async () => {
     const t = setup();
     await main(['--no-cache', '--json'], t.deps);
     expect(t.collect).toHaveBeenCalledWith({
       includeSystem: false,
       sources: undefined,
       noCache: true,
+      btm: 'run',
+      sfltoolTimeoutMs: 10_000,
     });
   });
 
@@ -194,7 +213,7 @@ describe('main with a terminal', () => {
       await main(['--system', '--source', 'cron', '--no-cache'], t.deps),
     ).toBe(0);
     expect(t.runTui).toHaveBeenCalledWith({
-      collectOptions: { sources: ['cron'], noCache: true },
+      collectOptions: { sources: ['cron'], noCache: true, btm: 'run' },
       showApple: true,
     });
     expect(t.collect).not.toHaveBeenCalled();
@@ -205,7 +224,7 @@ describe('main with a terminal', () => {
     const t = setup({ isTty: true, env: { NO_CACHE: 'true' } });
     expect(await main([], t.deps)).toBe(0);
     expect(t.runTui).toHaveBeenCalledWith({
-      collectOptions: { sources: undefined, noCache: true },
+      collectOptions: { sources: undefined, noCache: true, btm: 'run' },
       showApple: false,
     });
     expect(t.out()).toBe('');
@@ -261,5 +280,110 @@ describe('main with a terminal', () => {
     expect(table.exit).not.toHaveBeenCalled();
     expect(json.exit).not.toHaveBeenCalled();
     expect(piped.exit).not.toHaveBeenCalled();
+  });
+});
+
+describe('chooseBtm', () => {
+  const flags = (overrides: Partial<Parameters<typeof chooseBtm>[0]> = {}) => ({
+    btm: false,
+    'no-btm': false,
+    'no-cache': false,
+    ...overrides,
+  });
+
+  it.each([
+    [{}, 'tui', true, 'run'],
+    [{}, 'table', true, 'run'],
+    [{}, 'json', true, 'cache'],
+    [{}, 'table', false, 'cache'],
+    [{}, 'json', false, 'cache'],
+    [{ btm: true }, 'json', false, 'run'],
+    [{ 'no-cache': true }, 'table', false, 'run'],
+    [{ 'no-btm': true }, 'tui', true, 'off'],
+    [{ 'no-btm': true, 'no-cache': true }, 'table', true, 'off'],
+  ] as const)('%o, %s, tty %s -> %s', (overrides, mode, isTty, expected) => {
+    expect(chooseBtm(flags(overrides), mode, isTty, false)).toBe(expected);
+  });
+
+  it('treats NO_CACHE=true like --no-cache', () => {
+    expect(chooseBtm(flags(), 'json', false, true)).toBe('run');
+  });
+
+  it('rejects --btm together with --no-btm', () => {
+    expect(() =>
+      chooseBtm(flags({ btm: true, 'no-btm': true }), 'table', true, false),
+    ).toThrow('choose only one of --btm and --no-btm');
+  });
+});
+
+describe('main and sfltool', () => {
+  const DUMP = fixture('sfltool-dumpbtm.txt');
+
+  /** Runs the CLI against a fake system and returns every command it ran. */
+  async function run(argv: string[], isTty: boolean): Promise<string[]> {
+    const system: FakeSystem = {
+      calls: [],
+      commands: { 'sfltool dumpbtm': ok(DUMP) },
+    };
+    const ctx = fakeContext(system);
+    const t = setup({
+      isTty,
+      collect: (options) => realCollect(options, ctx),
+    });
+    expect(await main(argv, t.deps)).toBe(0);
+    return system.calls ?? [];
+  }
+
+  it('does not run sfltool without a terminal unless --btm is given', async () => {
+    expect(await run(['--source', 'user-agent'], false)).not.toContain(
+      'sfltool dumpbtm',
+    );
+    expect(await run(['--source', 'user-agent', '--btm'], false)).toContain(
+      'sfltool dumpbtm',
+    );
+  });
+
+  it('does not run sfltool with --json, even in a terminal', async () => {
+    expect(await run(['--json', '--source', 'user-agent'], true)).not.toContain(
+      'sfltool dumpbtm',
+    );
+  });
+
+  it('does not run sfltool with --no-btm, even in a terminal', async () => {
+    expect(
+      await run(['--table', '--source', 'user-agent', '--no-btm'], true),
+    ).not.toContain('sfltool dumpbtm');
+    expect(
+      await run(['--table', '--no-btm', '--no-cache'], true),
+    ).not.toContain('sfltool dumpbtm');
+  });
+
+  it('runs sfltool in a terminal', async () => {
+    expect(await run(['--table', '--source', 'user-agent'], true)).toContain(
+      'sfltool dumpbtm',
+    );
+  });
+
+  it('passes --no-btm to the TUI', async () => {
+    const t = setup({ isTty: true });
+    await main(['--no-btm'], t.deps);
+    expect(t.runTui).toHaveBeenCalledWith({
+      collectOptions: { sources: undefined, noCache: false, btm: 'off' },
+      showApple: false,
+    });
+  });
+
+  it('exits 2 for --btm with --no-btm', async () => {
+    const t = setup();
+    expect(await main(['--btm', '--no-btm'], t.deps)).toBe(2);
+    expect(t.err()).toContain('choose only one of --btm and --no-btm');
+    expect(t.collect).not.toHaveBeenCalled();
+  });
+
+  it('lists --btm and --no-btm in the help', async () => {
+    const t = setup();
+    await main(['--help'], t.deps);
+    expect(t.out()).toContain('  --btm  ');
+    expect(t.out()).toContain('  --no-btm  ');
   });
 });

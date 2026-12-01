@@ -8,7 +8,8 @@ import type { Context, Exec, FsLike } from './types.js';
 const MAX_BUFFER = 64 * 1024 * 1024;
 /** Exit codes as shells report them. */
 const COMMAND_NOT_FOUND = 127;
-const TIMED_OUT = 124;
+/** Exit code of a command killed after its timeout. */
+export const TIMED_OUT = 124;
 const SIGNAL_BASE = 128;
 
 /** How long one system command may run before it is killed, unless the call sets its own `timeoutMs`. */

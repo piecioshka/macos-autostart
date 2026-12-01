@@ -42,7 +42,10 @@ describe.skipIf(process.platform !== 'darwin')(
       expect(code).toBe(0);
       expect(parsed).toMatchObject({
         entries: expect.any(Array),
-        warnings: expect.arrayContaining(['[btm] skipped in tests']),
+        // Without a terminal --json only reads the (empty) cache, so sfltool is never run.
+        warnings: expect.arrayContaining([
+          expect.stringContaining('[btm] skipped: no cached sfltool'),
+        ]),
       });
       expect(JSON.stringify(parsed)).toContain('"source":"system-daemon"');
     }, 60_000);

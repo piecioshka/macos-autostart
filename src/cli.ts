@@ -7,10 +7,12 @@ import { errorMessage } from './exec.js';
 import { collect } from './index.js';
 import { renderJson } from './render/json.js';
 import { renderTable } from './render/table.js';
+import { SFLTOOL_NO_TTY_TIMEOUT_MS } from './sources/btm.js';
 import { LAUNCHD_SOURCES } from './sources/catalog.js';
 import { createTuiDeps, runTui, type TuiLaunch } from './tui/app.js';
 import {
   SOURCES,
+  type BtmMode,
   type CollectOptions,
   type CollectResult,
   type Source,
@@ -51,6 +53,8 @@ interface Flags {
   help: boolean;
   version: boolean;
   'no-cache': boolean;
+  btm: boolean;
+  'no-btm': boolean;
   source?: string;
 }
 
@@ -70,6 +74,8 @@ Options:
   --system           include Apple's own agents and daemons from /System
   --source <name>    show only one source: ${[...SOURCES, 'launchd'].join(', ')}
   --no-cache         run sfltool dumpbtm again instead of using its cached output
+  --btm              run sfltool dumpbtm when needed even without a terminal or with --json
+  --no-btm           never run sfltool dumpbtm, skip login items and the disabled state
   -h, --help         show this help
   -v, --version      show the version
 `;
@@ -115,6 +121,8 @@ function parseFlags(argv: string[]): Flags {
       interactive: { type: 'boolean', short: 'i', default: false },
       source: { type: 'string' },
       'no-cache': { type: 'boolean', default: false },
+      btm: { type: 'boolean', default: false },
+      'no-btm': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
       version: { type: 'boolean', short: 'v', default: false },
     },
@@ -147,16 +155,43 @@ export function chooseMode(
   return flags.interactive || isTty ? 'tui' : 'table';
 }
 
+/**
+ * Decides whether `sfltool dumpbtm` may run. It can show an administrator password dialog,
+ * so it runs only in a terminal and not for --json (scripts), unless --btm or a cache refresh
+ * (--no-cache, NO_CACHE=true) asks for it. --no-btm always wins.
+ */
+export function chooseBtm(
+  flags: Pick<Flags, 'btm' | 'no-btm' | 'no-cache'>,
+  mode: OutputMode,
+  isTty: boolean,
+  noCacheEnv: boolean,
+): BtmMode {
+  if (flags.btm && flags['no-btm']) {
+    throw new Error('choose only one of --btm and --no-btm');
+  }
+  if (flags['no-btm']) {
+    return 'off';
+  }
+  if (flags.btm || flags['no-cache'] || noCacheEnv) {
+    return 'run';
+  }
+  return mode === 'json' || !isTty ? 'cache' : 'run';
+}
+
 async function runReport(
   flags: Flags,
   sources: Source[] | undefined,
   mode: OutputMode,
   deps: CliDeps,
 ): Promise<number> {
+  const noCacheEnv = isNoCacheEnv(deps.env);
   const result = await deps.collect({
     includeSystem: flags.system,
     sources,
-    noCache: flags['no-cache'] || isNoCacheEnv(deps.env),
+    noCache: flags['no-cache'] || noCacheEnv,
+    btm: chooseBtm(flags, mode, deps.isTty, noCacheEnv),
+    // Nobody answers the password dialog in a script, so do not wait 5 minutes for it.
+    ...(deps.isTty ? {} : { sfltoolTimeoutMs: SFLTOOL_NO_TTY_TIMEOUT_MS }),
   });
   if (mode === 'json') {
     deps.stdout(renderJson(result));
@@ -186,6 +221,7 @@ async function report(
       collectOptions: {
         sources,
         noCache: flags['no-cache'] || isNoCacheEnv(deps.env),
+        btm: chooseBtm(flags, mode, deps.isTty, isNoCacheEnv(deps.env)),
       },
       showApple: flags.system,
     });
@@ -219,10 +255,10 @@ function resolveRun(
   flags: Flags,
   isTty: boolean,
 ): { sources: Source[] | undefined; mode: OutputMode } {
-  return {
-    sources: parseSources(flags.source),
-    mode: chooseMode(flags, isTty),
-  };
+  const mode = chooseMode(flags, isTty);
+  // Validates --btm against --no-btm before anything is scanned.
+  chooseBtm(flags, mode, isTty, false);
+  return { sources: parseSources(flags.source), mode };
 }
 
 export async function main(

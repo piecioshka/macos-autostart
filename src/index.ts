@@ -21,6 +21,7 @@ import {
 export { SOURCES } from './types.js';
 export type {
   AutostartEntry,
+  BtmMode,
   CollectOptions,
   CollectResult,
   EntryState,
@@ -82,12 +83,16 @@ const NO_BTM: BtmEntries = { entries: [], legacyDisabled: new Set() };
  */
 async function btm(
   ctx: Context,
-  noCache: boolean,
+  options: CollectOptions,
   btmWarnings: string[],
   warnings: string[],
 ): Promise<BtmEntries> {
   try {
-    const result = await readBtm(ctx, { noCache });
+    const result = await readBtm(ctx, {
+      noCache: options.noCache === true,
+      cacheOnly: options.btm === 'cache',
+      timeoutMs: options.sfltoolTimeoutMs,
+    });
     warnings.push(...result.warnings);
     return result;
   } catch (error) {
@@ -122,11 +127,15 @@ export async function collect(
   const warnings: string[] = [];
   const launchdSources = selected.filter(isLaunchdSource);
   const wantsBtm = selected.includes('btm');
-  const needsBtm = wantsBtm || launchdSources.length > 0;
+  const btmOff = options.btm === 'off';
+  const needsBtm = !btmOff && (wantsBtm || launchdSources.length > 0);
+  if (btmOff && wantsBtm) {
+    warnings.push('[btm] skipped with --no-btm');
+  }
   const [launchd, btmResult, cron, periodic] = await Promise.all([
     launchdEntries(ctx, launchdSources, warnings),
     needsBtm
-      ? btm(ctx, options.noCache === true, wantsBtm ? warnings : [], warnings)
+      ? btm(ctx, options, wantsBtm ? warnings : [], warnings)
       : Promise.resolve(NO_BTM),
     optional(selected.includes('cron'), 'cron', warnings, () =>
       collectCron(ctx),

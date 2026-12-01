@@ -90,6 +90,13 @@ export interface Context {
   now: () => number;
 }
 
+/**
+ * How Background Task Management may be read: `run` uses the cache or runs `sfltool dumpbtm`
+ * (which can show a password dialog), `cache` only reads the cache, even an expired one,
+ * and `off` skips BTM.
+ */
+export type BtmMode = 'run' | 'cache' | 'off';
+
 export interface CollectOptions {
   /** Include Apple's own agents and daemons from /System. Ignored when `sources` is set. */
   includeSystem?: boolean;
@@ -97,6 +104,10 @@ export interface CollectOptions {
   sources?: readonly Source[];
   /** Ignore the cached `sfltool dumpbtm` output, run it again and cache the fresh result. */
   noCache?: boolean;
+  /** How BTM may be read; `run` by default. */
+  btm?: BtmMode;
+  /** How long `sfltool dumpbtm` may run; 5 minutes by default. */
+  sfltoolTimeoutMs?: number;
 }
 
 export interface CollectResult {

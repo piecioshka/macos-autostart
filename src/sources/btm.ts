@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { isFresh, readCache, writeCache } from '../cache.js';
+import { isFresh, readCache, writeCache, type CacheEntry } from '../cache.js';
+import { TIMED_OUT } from '../exec.js';
 import type { AutostartEntry, Context, Trigger } from '../types.js';
 
 export interface BtmItem {
@@ -30,11 +31,21 @@ export interface BtmResult extends BtmEntries {
 export interface ReadBtmOptions {
   /** Skip the cached output, run `sfltool dumpbtm` and cache the fresh result. */
   noCache?: boolean;
+  /** Never run `sfltool`: use the cache even when it expired, or return no entries with a warning. */
+  cacheOnly?: boolean;
+  /** How long `sfltool dumpbtm` may run; `SFLTOOL_TIMEOUT_MS` by default. */
+  timeoutMs?: number;
 }
 
 const COMMAND = 'sfltool dumpbtm';
 /** `sfltool dumpbtm` can wait this long for the user to answer the administrator password dialog. */
 export const SFLTOOL_TIMEOUT_MS = 5 * 60_000;
+/** Without a terminal nobody is expected to answer the dialog, so the wait is short. */
+export const SFLTOOL_NO_TTY_TIMEOUT_MS = 10_000;
+const MS_PER_SECOND = 1000;
+const NO_ENTRIES: BtmEntries = { entries: [], legacyDisabled: new Set() };
+const NO_CACHE_WARNING =
+  '[btm] skipped: no cached sfltool dumpbtm output, and sfltool runs only in a terminal because it can ask for an administrator password; the "disabled" state of launchd jobs is unknown. Run macos-autostart once in a terminal (or with --btm) to cache it';
 const CACHE_FILE = 'sfltool-dumpbtm.json';
 
 interface Draft {
@@ -217,11 +228,16 @@ export function btmEntries(items: BtmItem[], uid: number): BtmEntries {
   };
 }
 
+class SfltoolTimeout extends Error {}
+
 /** Runs `sfltool dumpbtm` and returns its output, or throws when it failed or printed something unknown. */
-async function dumpBtm(ctx: Context): Promise<string> {
-  const result = await ctx.exec('sfltool', ['dumpbtm'], {
-    timeoutMs: SFLTOOL_TIMEOUT_MS,
-  });
+async function dumpBtm(ctx: Context, timeoutMs: number): Promise<string> {
+  const result = await ctx.exec('sfltool', ['dumpbtm'], { timeoutMs });
+  if (result.code === TIMED_OUT) {
+    throw new SfltoolTimeout(
+      `[btm] ${COMMAND} gave no answer within ${timeoutMs / MS_PER_SECOND} s, it may be waiting for an administrator password; run macos-autostart in a terminal to answer it, or pass --no-btm to skip it`,
+    );
+  }
   if (result.code !== 0) {
     throw new Error(
       result.stderr.trim() || `sfltool exited with ${result.code}`,
@@ -233,26 +249,57 @@ async function dumpBtm(ctx: Context): Promise<string> {
   throw new Error(`unrecognized output of ${COMMAND}`);
 }
 
-async function cachedDump(ctx: Context): Promise<string | undefined> {
+async function cachedEntry(ctx: Context): Promise<CacheEntry | undefined> {
   const entry = await readCache(ctx, CACHE_FILE);
-  return entry && isFresh(ctx, entry) && RECORDS.test(entry.stdout)
-    ? entry.stdout
-    : undefined;
+  return entry && RECORDS.test(entry.stdout) ? entry : undefined;
+}
+
+async function cachedDump(ctx: Context): Promise<string | undefined> {
+  const entry = await cachedEntry(ctx);
+  return entry && isFresh(ctx, entry) ? entry.stdout : undefined;
+}
+
+/** `YYYY-MM-DD HH:mm UTC` */
+function formatTime(ms: number): string {
+  return `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+/** Reads BTM from the cache only, never from `sfltool`. */
+async function readCachedBtm(ctx: Context): Promise<BtmResult> {
+  const entry = await cachedEntry(ctx);
+  if (entry === undefined) {
+    return { ...NO_ENTRIES, warnings: [NO_CACHE_WARNING] };
+  }
+  const stale = `[btm] using ${COMMAND} output cached on ${formatTime(entry.savedAt)}, older than ${ctx.cacheTtlHours} h; run macos-autostart in a terminal to refresh it`;
+  const warnings = isFresh(ctx, entry) ? [] : [stale];
+  return { ...btmEntries(parseBtm(entry.stdout), ctx.uid), warnings };
 }
 
 /**
  * Reads Background Task Management. `sfltool dumpbtm` can ask for an administrator
  * password on every call, so its successful output is cached for `Context.cacheTtlHours`.
+ * A timeout is not an error: it comes back as a warning that explains the dialog.
  */
 export async function readBtm(
   ctx: Context,
   options: ReadBtmOptions = {},
 ): Promise<BtmResult> {
+  if (options.cacheOnly) {
+    return readCachedBtm(ctx);
+  }
   const cached = options.noCache ? undefined : await cachedDump(ctx);
   if (cached !== undefined) {
     return { ...btmEntries(parseBtm(cached), ctx.uid), warnings: [] };
   }
-  const stdout = await dumpBtm(ctx);
+  let stdout: string;
+  try {
+    stdout = await dumpBtm(ctx, options.timeoutMs ?? SFLTOOL_TIMEOUT_MS);
+  } catch (error) {
+    if (error instanceof SfltoolTimeout) {
+      return { ...NO_ENTRIES, warnings: [error.message] };
+    }
+    throw error;
+  }
   const warnings = await writeCache(ctx, CACHE_FILE, {
     command: COMMAND,
     savedAt: ctx.now(),

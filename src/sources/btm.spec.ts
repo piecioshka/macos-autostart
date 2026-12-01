@@ -11,6 +11,7 @@ import {
 import type { ExecOptions } from '../types.js';
 import {
   SFLTOOL_TIMEOUT_MS,
+  SFLTOOL_NO_TTY_TIMEOUT_MS,
   btmEntries,
   parseBtm,
   readBtm,
@@ -180,6 +181,37 @@ describe('readBtm', () => {
     expect(seen).toEqual([{ timeoutMs: SFLTOOL_TIMEOUT_MS }]);
   });
 
+  it('uses the timeout it is given', async () => {
+    const ctx = fakeContext({
+      uid: 501,
+      commands: { 'sfltool dumpbtm': ok(DUMP) },
+    });
+    const seen: (ExecOptions | undefined)[] = [];
+    const exec = ctx.exec;
+    ctx.exec = (file, args, options) => {
+      seen.push(options);
+      return exec(file, args, options);
+    };
+    await readBtm(ctx, { timeoutMs: SFLTOOL_NO_TTY_TIMEOUT_MS });
+    expect(SFLTOOL_NO_TTY_TIMEOUT_MS).toBe(10_000);
+    expect(seen).toEqual([{ timeoutMs: SFLTOOL_NO_TTY_TIMEOUT_MS }]);
+  });
+
+  it('turns a timeout into a warning that explains the password dialog', async () => {
+    const ctx = fakeContext({
+      uid: 501,
+      commands: {
+        'sfltool dumpbtm': fail('sfltool timed out after 10 s', 124),
+      },
+    });
+    const result = await readBtm(ctx, { timeoutMs: 10_000 });
+    expect(result.entries).toEqual([]);
+    expect(result.legacyDisabled.size).toBe(0);
+    expect(result.warnings).toEqual([
+      '[btm] sfltool dumpbtm gave no answer within 10 s, it may be waiting for an administrator password; run macos-autostart in a terminal to answer it, or pass --no-btm to skip it',
+    ]);
+  });
+
   it('throws with stderr when sfltool fails', async () => {
     const ctx = fakeContext({
       commands: { 'sfltool dumpbtm': fail('sfltool: permission denied\n') },
@@ -300,6 +332,53 @@ describe('readBtm cache', () => {
     expect(result.entries).toHaveLength(4);
     expect(result.warnings).toEqual([
       `[cache] could not save ${CACHE}: EACCES: permission denied`,
+    ]);
+  });
+});
+
+describe('readBtm with cacheOnly', () => {
+  const CACHE = '/Users/example/.cache/macos-autostart/sfltool-dumpbtm.json';
+  const HOUR = 3_600_000;
+  const cached = (savedAt: number, stdout = DUMP): string =>
+    JSON.stringify({ command: 'sfltool dumpbtm', savedAt, stdout });
+
+  it('uses a fresh cache without a warning', async () => {
+    const system: FakeSystem = {
+      uid: 501,
+      calls: [],
+      files: { [CACHE]: cached(FAKE_NOW - HOUR) },
+    };
+    const result = await readBtm(fakeContext(system), { cacheOnly: true });
+    expect(system.calls).toEqual([]);
+    expect(result.entries).toHaveLength(4);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('uses an expired cache with a warning instead of running sfltool', async () => {
+    const system: FakeSystem = {
+      uid: 501,
+      calls: [],
+      files: { [CACHE]: cached(FAKE_NOW - 30 * HOUR) },
+    };
+    const result = await readBtm(fakeContext(system), { cacheOnly: true });
+    expect(system.calls).toEqual([]);
+    expect(result.entries).toHaveLength(4);
+    expect(result.warnings).toEqual([
+      '[btm] using sfltool dumpbtm output cached on 2026-09-28 06:00 UTC, older than 24 h; run macos-autostart in a terminal to refresh it',
+    ]);
+  });
+
+  it('skips BTM with a warning when nothing is cached', async () => {
+    const system: FakeSystem = { uid: 501, calls: [] };
+    const result = await readBtm(fakeContext(system), {
+      cacheOnly: true,
+      noCache: true,
+    });
+    expect(system.calls).toEqual([]);
+    expect(result.entries).toEqual([]);
+    expect(result.legacyDisabled.size).toBe(0);
+    expect(result.warnings).toEqual([
+      '[btm] skipped: no cached sfltool dumpbtm output, and sfltool runs only in a terminal because it can ask for an administrator password; the "disabled" state of launchd jobs is unknown. Run macos-autostart once in a terminal (or with --btm) to cache it',
     ]);
   });
 });

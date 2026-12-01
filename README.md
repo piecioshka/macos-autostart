@@ -35,6 +35,7 @@ macOS starts software from half a dozen places: plist files in five launchd fold
 - 🕹️ Interactive view in a terminal: tabs, filter, sort, mouse, and `launchctl` actions on the selected job
 - 🔓 Changes nothing on its own: apart from its cache file it touches the system only when you confirm a `launchctl` action in the interactive view; runs as your normal user
 - 💾 `sfltool dumpbtm` output cached for 24 hours, so macOS asks for your password once a day instead of on every run
+- 🛡️ Safe in scripts and cron: without a terminal or with `--json` it never triggers the password dialog (`--no-btm` skips it everywhere)
 - 📦 Zero runtime dependencies
 
 ## Installation
@@ -63,6 +64,8 @@ Options:
   --system           include Apple's own agents and daemons from /System
   --source <name>    show only one source: user-agent, global-agent, global-daemon, system-agent, system-daemon, btm, cron, periodic, launchd
   --no-cache         run sfltool dumpbtm again instead of using its cached output
+  --btm              run sfltool dumpbtm when needed even without a terminal or with --json
+  --no-btm           never run sfltool dumpbtm, skip login items and the disabled state
   -h, --help         show this help
   -v, --version      show the version
 ```
@@ -74,7 +77,7 @@ In a terminal the interactive view opens by default (see below). Add `--table` t
 Example (sample data):
 
 ```
-macos-autostart v0.1.0
+macos-autostart v1.1.0
 Copyright (c) 2026 Piotr Kowalski <piecioshka@gmail.com> https://piecioshka.pl/
 
 At startup (4)
@@ -112,7 +115,7 @@ Run it as your normal user, without `sudo`: as root the tool cannot see your log
 
 ## Interactive view 🖥️
 
-Run `macos-autostart` in a terminal, or `macos-autostart -i` to ask for it explicitly. It opens a full-screen view of the same list; `--system`, `--source` and `--no-cache` work as before (`--no-cache` applies to the first load). `--table` and `--json` skip the view.
+Run `macos-autostart` in a terminal, or `macos-autostart -i` to ask for it explicitly. It opens a full-screen view of the same list; `--system`, `--source`, `--no-cache` and `--no-btm` work as before (`--no-cache` applies to the first load). `--table` and `--json` skip the view.
 
 Layout, top to bottom:
 
@@ -206,9 +209,22 @@ On recent macOS versions `sfltool dumpbtm` asks for an administrator password ("
 - `--no-cache` (or `NO_CACHE=true`) runs `sfltool dumpbtm` again and saves the fresh result, for example right after you installed or removed an app
 - `CACHE_TTL_HOURS=6` changes how long the saved output is used; `CACHE_TTL_HOURS=0` keeps it until you refresh it with `--no-cache`
 
-The launchd sources (`user-agent`, `global-agent`, `global-daemon`, `system-agent`, `system-daemon` and `launchd`) still need `sfltool dumpbtm` (from the cache or a fresh run): it is the only place that says which launchd jobs you switched off in System Settings (the `disabled` state). `cron` and `periodic` never run it.
+Which sources need the password:
 
-`sfltool dumpbtm` gets up to 5 minutes to wait for your answer to the password dialog; every other command is stopped after 30 seconds.
+| Source | Uses `sfltool dumpbtm` |
+| --- | --- |
+| `btm` | yes, for its entries |
+| `user-agent`, `global-agent`, `global-daemon`, `system-agent`, `system-daemon`, `launchd` | yes, only for the `disabled` state (the only place that says which launchd jobs you switched off in System Settings) |
+| `cron`, `periodic` | never |
+
+When `sfltool dumpbtm` may run:
+
+- in a terminal (interactive view or `--table`): the cache is used while it is fresh, otherwise `sfltool` runs and may ask for the password
+- with `--json`, or when stdin or stdout is not a terminal (pipes, scripts, cron, CI): `sfltool` never runs. The cache is used even when it is older than its TTL (with a warning that says how old it is). Without any cache BTM is skipped with a warning: no login items or embedded items, and the `disabled` state of launchd jobs is unknown
+- `--btm`, `--no-cache` or `NO_CACHE=true` let `sfltool` run anyway; without a terminal it gets only 10 seconds, then you get a warning that it was probably waiting for the password
+- `--no-btm` never runs `sfltool` and never reads its cache, in every mode
+
+In a terminal `sfltool dumpbtm` gets up to 5 minutes to wait for your answer to the password dialog; every other command is stopped after 30 seconds.
 
 If the cache directory was ever created by root (for example by a run with `sudo`), delete `~/.cache/macos-autostart`: otherwise the cache cannot be saved, you get a `[cache]` warning and macOS asks for the password on every run.
 
