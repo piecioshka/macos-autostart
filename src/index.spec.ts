@@ -79,7 +79,7 @@ describe('selectSources', () => {
 
 describe('collect', () => {
   it('merges every source, adds launchctl state and sorts by source then label', async () => {
-    const result = await collect({}, fakeContext(system()));
+    const result = await collect({ btm: 'run' }, fakeContext(system()));
     expect(result.warnings).toEqual([]);
     expect(
       result.entries.map((entry) => `${entry.source}:${entry.label}`),
@@ -100,7 +100,7 @@ describe('collect', () => {
   });
 
   it('marks a launchd job disabled when BTM says the user disallowed it', async () => {
-    const result = await collect({}, fakeContext(system()));
+    const result = await collect({ btm: 'run' }, fakeContext(system()));
     expect(result.entries[1]?.state).toEqual({
       loaded: true,
       pid: 456,
@@ -114,7 +114,7 @@ describe('collect', () => {
       ...fake.commands,
       'crontab -l': fail('crontab: permission denied\n'),
     };
-    const result = await collect({}, fakeContext(fake));
+    const result = await collect({ btm: 'run' }, fakeContext(fake));
     expect(result.warnings).toEqual(['[cron] crontab: permission denied']);
     expect(result.entries).toHaveLength(6);
   });
@@ -123,10 +123,13 @@ describe('collect', () => {
     const fake = system();
     fake.commands = { ...fake.commands, 'sfltool dumpbtm': ok('garbage\n') };
     const onlyLaunchd = await collect(
-      { sources: ['user-agent', 'global-daemon'] },
+      { sources: ['user-agent', 'global-daemon'], btm: 'run' },
       fakeContext(fake),
     );
-    const withBtm = await collect({ sources: ['btm'] }, fakeContext(fake));
+    const withBtm = await collect(
+      { sources: ['btm'], btm: 'run' },
+      fakeContext(fake),
+    );
     expect(onlyLaunchd.warnings).toEqual([]);
     expect(onlyLaunchd.entries).toHaveLength(2);
     expect(withBtm.warnings).toEqual([
@@ -197,7 +200,7 @@ describe('collect', () => {
   it('warns about a cache it could not save, also when only launchd was requested', async () => {
     const fake = system({ writeError: 'EACCES: permission denied' });
     const result = await collect(
-      { sources: ['user-agent'] },
+      { sources: ['user-agent'], btm: 'run' },
       fakeContext(fake),
     );
     expect(result.warnings).toEqual([
@@ -258,12 +261,66 @@ describe('collect', () => {
       return exec(file, args, options);
     };
     const result = await collect(
-      { sources: ['user-agent'], sfltoolTimeoutMs: 10_000 },
+      { sources: ['user-agent'], btm: 'run', sfltoolTimeoutMs: 10_000 },
       ctx,
     );
     expect(timeouts).toEqual([10_000]);
     expect(result.warnings).toEqual([
       expect.stringContaining('gave no answer within 10 s'),
     ]);
+  });
+
+  describe('default BTM mode', () => {
+    it('never runs sfltool without an explicit btm option', async () => {
+      const fake = system();
+      const result = await collect({}, fakeContext(fake));
+      expect(fake.calls).not.toContain('sfltool dumpbtm');
+      expect(result.entries.some((entry) => entry.source === 'btm')).toBe(
+        false,
+      );
+      expect(result.warnings).toEqual([
+        expect.stringContaining(
+          '[btm] skipped: no cached sfltool dumpbtm output',
+        ),
+      ]);
+    });
+
+    it('reads BTM from the cache, even an expired one, without running sfltool', async () => {
+      const fake = system({
+        files: {
+          '/Users/example/.cache/macos-autostart/sfltool-dumpbtm.json':
+            JSON.stringify({
+              command: 'sfltool dumpbtm',
+              savedAt: 0,
+              stdout: fixture('sfltool-dumpbtm.txt'),
+            }),
+        },
+      });
+      const result = await collect({ sources: ['btm'] }, fakeContext(fake));
+      expect(fake.calls).not.toContain('sfltool dumpbtm');
+      expect(result.entries).toHaveLength(4);
+    });
+
+    it('runs sfltool with btm "run"', async () => {
+      const fake = system();
+      const result = await collect({ btm: 'run' }, fakeContext(fake));
+      expect(fake.calls).toContain('sfltool dumpbtm');
+      expect(result.entries.some((entry) => entry.source === 'btm')).toBe(true);
+    });
+
+    it('runs sfltool with noCache, which asks for fresh output', async () => {
+      const fake = system();
+      await collect({ sources: ['btm'], noCache: true }, fakeContext(fake));
+      expect(fake.calls).toEqual(['sfltool dumpbtm']);
+    });
+
+    it('lets an explicit btm "cache" win over noCache', async () => {
+      const fake = system();
+      await collect(
+        { sources: ['btm'], noCache: true, btm: 'cache' },
+        fakeContext(fake),
+      );
+      expect(fake.calls).not.toContain('sfltool dumpbtm');
+    });
   });
 });

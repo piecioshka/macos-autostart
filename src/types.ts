@@ -102,9 +102,15 @@ export interface CollectOptions {
   includeSystem?: boolean;
   /** Scan only these sources. */
   sources?: readonly Source[];
-  /** Ignore the cached `sfltool dumpbtm` output, run it again and cache the fresh result. */
+  /**
+   * Ignore the cached `sfltool dumpbtm` output, run it again and cache the fresh result.
+   * Without `btm` it implies `btm: 'run'`.
+   */
   noCache?: boolean;
-  /** How BTM may be read; `run` by default. */
+  /**
+   * How BTM may be read; `cache` by default (`run` when `noCache` is set), so `collect()` never
+   * opens a password dialog unless asked.
+   */
   btm?: BtmMode;
   /** How long `sfltool dumpbtm` may run; 5 minutes by default. */
   sfltoolTimeoutMs?: number;

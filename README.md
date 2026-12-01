@@ -185,6 +185,43 @@ The state of launchd jobs (running, PID, last exit code) is refreshed every 5 se
 
 Pasted text is ignored rather than read as key presses (the view turns on bracketed paste); only `Ctrl+C` still gets through during a paste. `SIGINT`, `SIGTERM` and `SIGHUP` close the view and restore the terminal.
 
+## Use as a library 📚
+
+The package also exports the scanner behind the CLI. It is an ES module with TypeScript types.
+
+```js
+import { collect } from 'macos-autostart';
+
+const { entries, warnings } = await collect({
+  sources: ['user-agent', 'cron'],
+});
+for (const entry of entries) {
+  console.log(entry.source, entry.label, entry.state.pid ?? '-');
+}
+```
+
+`collect(options?: CollectOptions): Promise<CollectResult>` never rejects: a source that fails becomes a line in `warnings` and the rest is still returned. `CollectResult` is `{ entries: AutostartEntry[]; warnings: string[] }`, the same shape `--json` prints.
+
+`CollectOptions` (every field is optional):
+
+| Option | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `sources` | `Source[]` | every non-Apple source | scan only these sources (names from the table in [Where the data comes from](#where-the-data-comes-from-)) |
+| `includeSystem` | `boolean` | `false` | also scan Apple's agents and daemons in `/System/Library`; ignored when `sources` is set |
+| `btm` | `BtmMode` | `'cache'` (`'run'` with `noCache`) | whether `sfltool dumpbtm` may run, see below |
+| `noCache` | `boolean` | `false` | ignore the cached `sfltool dumpbtm` output, run it again and cache the result; without `btm` it implies `btm: 'run'` |
+| `sfltoolTimeoutMs` | `number` | `300000` (5 min) | how long `sfltool dumpbtm` may wait for the password dialog |
+
+`BtmMode` decides how Background Task Management (login items, items embedded in apps, and the `disabled` state of launchd jobs) is read:
+
+- `'cache'` (default): only the cached output, even an expired one; `sfltool` never runs. Without a cache BTM is skipped with a warning
+- `'run'`: the cache while it is fresh, otherwise `sfltool dumpbtm` runs, which can open an administrator password dialog and wait for it up to `sfltoolTimeoutMs`
+- `'off'`: neither `sfltool` nor its cache, BTM is skipped
+
+The default never opens the password dialog, so `collect()` is safe in servers, scripts and tests. Pass `btm: 'run'` only when someone sits at the Mac to answer the dialog; without a terminal also pass a short `sfltoolTimeoutMs`.
+
+The package also exports `SOURCES` (every source name in display order) and the types `AutostartEntry`, `BtmMode`, `CollectOptions`, `CollectResult`, `EntryState`, `Source`, `Trigger` and `TriggerKind`.
+
 ## Where the data comes from 🔍
 
 | Source | Where | What it is |
@@ -223,6 +260,7 @@ When `sfltool dumpbtm` may run:
 - with `--json`, or when stdin or stdout is not a terminal (pipes, scripts, cron, CI): `sfltool` never runs. The cache is used even when it is older than its TTL (with a warning that says how old it is). Without any cache BTM is skipped with a warning: no login items or embedded items, and the `disabled` state of launchd jobs is unknown
 - `--btm`, `--no-cache` or `NO_CACHE=true` let `sfltool` run anyway; without a terminal it gets only 10 seconds, then you get a warning that it was probably waiting for the password
 - `--no-btm` never runs `sfltool` and never reads its cache, in every mode
+- the library function `collect()` reads only the cache unless you pass `btm: 'run'` (see [Use as a library](#use-as-a-library-))
 
 In a terminal `sfltool dumpbtm` gets up to 5 minutes to wait for your answer to the password dialog; every other command is stopped after 30 seconds.
 
